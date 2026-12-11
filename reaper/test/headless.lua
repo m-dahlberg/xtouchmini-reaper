@@ -312,5 +312,100 @@ do
     eq(bare.fader.mode, "pickup", "an unset fader publishes the default mode")
 end
 
+-- --- automation lane -------------------------------------------------------
+
+do
+    local statefile = require "xt.state"
+    local lane = require "xt.lane"
+
+    -- A stub of just the calls xt.lane makes. The real API was checked against
+    -- a running REAPER: Envelope_GetParentTrack gives (track, fx, param) for an
+    -- FX lane and (track, -1, -1) for a built-in one.
+    local TRACK, ENV, OTHER = {}, {}, {}
+    local function api(over)
+        local a = {
+            GetSelectedEnvelope = function() return ENV end,
+            GetEnvelopeName = function() return true, "Freq / ReaEQ" end,
+            Envelope_GetParentTrack = function() return TRACK, 0, 2 end,
+            TrackFX_GetNumParams = function() return 19 end,
+            GetFXEnvelope = function() return ENV end,
+            GetTrackNumSends = function() return 0 end,
+            GetMediaTrackInfo_Value = function() return 2.0 end,
+            TrackFX_GetFormattedParamValue = function() return true, "1.2 kHz" end,
+            TrackFX_GetParamNormalized = function() return 0.25 end,
+        }
+        for k, v in pairs(over or {}) do a[k] = v end
+        return a
+    end
+
+    local got, skipped = lane.selected(api())
+    check(got ~= nil, "an FX parameter lane resolves")
+    eq(got and got.track, 2, "lane track is REAPER's track number")
+    eq(got and got.fx, 0, "lane fx index")
+    eq(got and got.param, 2, "lane param index")
+    eq(got and got.value, 0.25, "lane value is the normalised parameter")
+    eq(got and got.text, "1.2 kHz", "lane value text")
+    eq(skipped, nil, "a usable lane skips nothing")
+
+    local none, none_skipped = lane.selected(api{
+        GetSelectedEnvelope = function() return nil end})
+    check(none == nil and none_skipped == nil, "no lane selected: nothing")
+
+    local builtin, name = lane.selected(api{
+        Envelope_GetParentTrack = function() return TRACK, -1, -1 end,
+        GetEnvelopeName = function() return true, "Pan" end})
+    check(builtin == nil, "a built-in lane is left to the volume")
+    eq(name, "Pan", "and reported by name")
+
+    check(lane.selected(api{Envelope_GetParentTrack = function() return nil end})
+          == nil, "a take envelope is left alone")
+    check(lane.selected(api{Envelope_GetParentTrack =
+              function() return TRACK, 0, 99 end}) == nil,
+          "a parameter index past the end (wet/bypass) is refused")
+    check(lane.selected(api{GetFXEnvelope = function() return OTHER end}) == nil,
+          "indices that do not round-trip to this envelope are refused")
+    check(lane.selected(api{Envelope_GetParentTrack =
+              function() return TRACK, 0x1000000, 1 end}) == nil,
+          "input-FX lanes are refused: the OSC address cannot express them")
+    -- A send's volume lane: no FX indices, identified by the send's own
+    -- P_ENV:<VOLENV being the selected envelope.
+    local SENDENV = {}
+    local sendlane = lane.selected(api{
+        Envelope_GetParentTrack = function() return TRACK, -1, -1 end,
+        GetEnvelopeName = function() return true, "Send Volume" end,
+        GetTrackNumSends = function() return 3 end,
+        GetTrackSendInfo_Value = function(_, _, i, what)
+            if what == "D_VOL" then return 1.0 end
+            return i == 1 and ENV or SENDENV     -- only send 1 is this lane
+        end})
+    check(sendlane ~= nil, "a send volume lane resolves")
+    eq(sendlane and sendlane.kind, "send", "send lane kind")
+    eq(sendlane and sendlane.send, 1, "send index is the one whose lane it is")
+    eq(sendlane and sendlane.track, 2, "send lane track is the source track")
+    check(sendlane and math.abs(sendlane.value - 0.716) < 0.01,
+          "unity send gain reads as the 0.716 fader position")
+
+    local pan, panname = lane.selected(api{
+        Envelope_GetParentTrack = function() return TRACK, -1, -1 end,
+        GetEnvelopeName = function() return true, "Send Pan" end,
+        GetTrackNumSends = function() return 2 end,
+        GetTrackSendInfo_Value = function() return SENDENV end})
+    check(pan == nil and panname == "Send Pan",
+          "a send pan lane matches no send volume and is reported by name")
+
+    eq(lane.selected(api{GetMediaTrackInfo_Value = function() return -1.0 end}).track,
+       0, "the master track is 0, as OSC and GetFocusedFX2 number it")
+
+    local doc = statefile.build(nil, nil, {index = 1, name = "T", volume = 0.5},
+                                {}, nil, got)
+    eq(doc.target.kind, "fxparam", "target kind")
+    eq(doc.target.track, 2, "state.json carries the lane target")
+    eq(doc.target.param, 2, "target param")
+    eq(doc.target.value, 0.25, "target value")
+    local plain = statefile.build(nil, nil, {index = 1, name = "T", volume = 0.5},
+                                  {}, nil, nil)
+    eq(plain.target, nil, "no lane, no target block")
+end
+
 print(string.format("\n%d checks, %d failures", checks, fails))
 if os.exit then os.exit(fails == 0 and 0 or 1) end
