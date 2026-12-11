@@ -42,6 +42,9 @@ Written by the panel on change only, never on a timer. Written atomically
 
   "track": { "index": 3, "name": "Vox", "volume": 0.7161 },
 
+  "target": { "kind": "fxparam", "track": 2, "fx": 0, "param": 2,
+              "name": "BW-Low Shelf / ReaEQ", "value": 0.2 },
+
   "fader": {
     "mode": "pickup",
     "sensitivity": 1.0,
@@ -84,6 +87,7 @@ Written by the panel on change only, never on a timer. Written atomically
 | `layer_hint` | The layer the panel *believes* is live. Advisory only — the daemon knows the truth, because the hardware sends different CC/note numbers per layer. |
 | `track.*` | The **selected** track, which the fader follows whether or not a plugin is focused. It is NOT necessarily the track the focused plugin is on — see `fx.track`. |
 | `track.volume` | A **fader position**, 0..1 along REAPER's own taper — the same thing `/track/N/volume` means in both directions. Not `D_VOL`, which is a linear gain factor, and not `D_VOL/4`: unity sits at **0.716** on this scale, at 1.0 on the first and at 0.25 on the second. The panel converts with `DB2SLIDER` in `xt/volume.lua`. Seeds fader soft pickup, and in `relative` mode is the base every nudge is added to, so the daemon ignores it for `echo_suppress` seconds after one of its own writes — the panel's copy lags, and adding to the lagging figure makes the next nudge step backwards. |
+| `target` | Present only while a drivable **automation lane** is selected in the arrange view, absent otherwise. The fader then drives it instead of the track volume, in every mode. `kind` is `fxparam` (the default if missing) or `send`. `fxparam` writes `/track/<track>/fx/<fx+1>/fxparam/<param+1>/value` — the encoders' address, so the track's automation mode records it as it would a volume move. `send` is a send's **volume** and writes `/track/<track>/send/<send+1>/volume`; `send` is the 0-based send index on the source track, and that address needs `DEVICE_SEND_COUNT` in the pattern file to cover it. `track` is REAPER's absolute number (0 = master). `value` is on the scale OSC writes in and takes the place of `track.volume` as the fader's pickup/relative base: the normalised parameter for `fxparam`, a fader position (same taper as `track.volume`) for `send`. Selecting, changing or leaving a lane makes the fader pick up again, as a track change does. Volume, pan, mute, send pan/mute, take and input-FX lanes publish no target and leave the fader on volume. A target missing the indices its kind needs, or of unknown kind, is ignored. |
 | `fader.mode` | `absolute`, `pickup` or `relative`. Anything else reads as `pickup`, which is the behaviour the bridge had before the modes existed. Edited in the panel's Fader tab and stored in `mappings.json`; it lives here rather than in `config.toml` because the panel is the authority on what the daemon should be doing, the same rule that puts resolved parameter indices here. |
 | `fader.sensitivity` | `relative` only. Volume moved per unit of fader travel; `1.0` is one full sweep per full range. |
 | `fader.end_zone` | `relative` only. How many of the 128 raw steps at each end mean "out of road": reaching one suspends output until the fader is walked back. `0` disables the pause. |

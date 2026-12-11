@@ -61,7 +61,7 @@ that are inside REAPER.
 | Encoders 1–8 | Per-plugin mappable. Push and turn for fine adjust; push and release to reset to the plugin's reported centre. |
 | Buttons 1–8 | Per-plugin mappable, toggle or momentary. |
 | Buttons 9–16 | Reserved. Each one configurable to a REAPER action or a built-in. Stays live with no plugin focused. |
-| Fader | Selected-track volume, both layers. Three modes, set in the Fader tab — see below. |
+| Fader | Selected-track volume, both layers — or, while an FX parameter or send volume automation lane is selected in the arrange view, that instead (see below). Three modes, set in the Fader tab. |
 | Layer A / B | A second page — 16 encoder slots and 16 button slots per plugin. The Surface tab shows both; the Display tab follows whichever the device is on. |
 
 **Per-control feel.** Each slot has a taper (`linear`, `log`, `exp`) and a
@@ -77,6 +77,17 @@ Display tab shows.
 Click the arrange view and the panel blanks and the encoders go dead. The one
 exception is the panel itself: clicking it does not count as losing focus, or
 click-to-learn could never work.
+
+**Automation lanes.** Click an FX parameter lane's, or a send's volume lane's,
+header in the arrange view and the fader drives that in place of the track
+volume, in whichever mode is set; deselect it and the fader goes back to the
+volume. The track's automation mode (touch, latch, write) records the move
+just as it does for a volume fader. Selecting a lane makes the fader pick up
+again. Pan, mute, send pan/mute and take lanes are not driven this way — the
+fader stays on volume and the Fader tab says so. Send volume needs the updated
+`XTouchMini.ReaperOSC` (it declares `DEVICE_SEND_COUNT 16` and the send-volume
+pattern): re-run `./install.sh`, then in Preferences → Control/OSC/web open the
+XTouchMini surface and press OK so REAPER re-reads it.
 
 **Fader modes.** The fader is not motorised, so after a track change it sits
 wherever you left it, saying nothing true about the track it now controls.

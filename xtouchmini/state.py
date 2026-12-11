@@ -75,6 +75,51 @@ class Track:
     volume: float = 0.0
 
 
+@dataclass(frozen=True)
+class Target:
+    """An automation lane the fader drives instead of the track's volume.
+
+    Present only while the user has one selected in the arrange view, and only
+    for the kinds of lane the panel can resolve. Indices are ReaScript's
+    (0-based), like fx.index; the engine converts at the edge.
+
+    kind "fxparam" is a plugin parameter (fx, param); kind "send" is the volume
+    of one of the track's sends (send).
+    """
+    kind: str
+    track: int                     # absolute track number, 0 = master
+    fx: int = -1
+    param: int = -1
+    send: int = -1
+    name: str = ""
+    value: float = 0.0             # 0..1, the same scale OSC writes in
+
+    @property
+    def key(self) -> tuple:
+        return (self.kind, self.track, self.fx, self.param, self.send)
+
+    @classmethod
+    def parse(cls, raw) -> "Target | None":
+        if not isinstance(raw, dict):
+            return None
+        kind = raw.get("kind", "fxparam")
+        track, fx, param, send = (_int(raw.get(k))
+                                  for k in ("track", "fx", "param", "send"))
+        # Any missing coordinate is -1: better no target than one that points
+        # at whatever sits at chain position 0.
+        if track < 0:
+            return None
+        if kind == "fxparam" and (fx < 0 or param < 0):
+            return None
+        if kind == "send" and send < 0:
+            return None
+        if kind not in ("fxparam", "send"):
+            return None
+        return cls(kind=kind, track=track, fx=fx, param=param, send=send,
+                   name=str(raw.get("name", "")),
+                   value=_clamp(raw.get("value", 0.0)))
+
+
 # How the fader behaves. The panel owns these -- it is where they are edited,
 # and the project's rule is that the panel is the single authority -- so they
 # arrive here in state.json rather than in config.toml. The defaults below are
@@ -143,6 +188,13 @@ class State:
     reserved: tuple = ()
     notify: Notify = field(default_factory=Notify)
     fader: Fader = field(default_factory=Fader)
+    # None means the fader drives the selected track's volume.
+    target: Target | None = None
+
+    @property
+    def level(self) -> float:
+        """Where the thing the fader drives currently sits, 0..1."""
+        return self.target.value if self.target else self.track.volume
 
     def slot(self, layer: str, kind: str, index: int) -> Slot | None:
         """The mapping for one physical control, or None if unassigned."""
@@ -249,6 +301,7 @@ def parse(text: str) -> State:
         reserved=reserved,
         notify=Notify(layer_a=_cmd("layer_a"), layer_b=_cmd("layer_b")),
         fader=Fader.parse(raw.get("fader")),
+        target=Target.parse(raw.get("target")),
     )
 
 

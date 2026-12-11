@@ -36,7 +36,10 @@
 # patterns containing @ are expanded per slot. Raise this past 128 if a project
 # ever puts a controllable plugin on a higher-numbered track.
 DEVICE_TRACK_COUNT 128
-DEVICE_SEND_COUNT 0
+# Wide enough for the sends of any track you might automate: /track/N/send/S/
+# below is an index into THIS bank, as the track number is into the one above,
+# so a send past it cannot be addressed. Costs nothing until a send exists.
+DEVICE_SEND_COUNT 16
 DEVICE_RECEIVE_COUNT 0
 DEVICE_FX_COUNT 1
 DEVICE_MARKER_COUNT 0
@@ -89,6 +92,10 @@ TRACK_VOLUME n/track/volume n/track/@/volume
 TRACK_VOLUME s/track/volume/str
 TRACK_NAME s/track/name
 TRACK_NUMBER s/track/number/str
+
+# A selected send-volume automation lane takes the fader over from the track
+# volume. The explicit track/send form, for the same reasons as the fader above.
+TRACK_SEND_VOLUME n/track/@/send/@/volume
 
 # Encoders and mappable buttons. The explicit track/fx/param form is what the
 # daemon writes with -- resolved indices come from state.json, so REAPER's own

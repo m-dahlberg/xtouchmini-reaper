@@ -19,6 +19,7 @@ local actions = require "xt.actions"
 local focus = require "xt.focus"
 local learn = require "xt.learn"
 local statefile = require "xt.state"
+local lane_mod = require "xt.lane"
 local volume = require "xt.volume"
 
 local M = {}
@@ -599,7 +600,22 @@ local MODE_HELP = {
 local MODE_LABEL = {absolute = "Absolute", pickup = "Soft pickup",
                     relative = "Relative"}
 
-local function fader_readout(sel)
+local function fader_readout(sel, lane, skipped)
+    if lane then
+        -- The lane's own formatted value ("1.2 kHz"), because that is what the
+        -- plugin shows and the 0..1 position means nothing to anyone.
+        ImGui.Text(ctx, string.format("%s   %s", lane.name, lane.text))
+        ImGui.SameLine(ctx)
+        ImGui.ProgressBar(ctx, lane.value, -1, 0, "")
+        return
+    end
+    if skipped then
+        push_colour(ImGui.Col_Text, COL_DIM)
+        ImGui.TextWrapped(ctx, string.format(
+            "Lane \"%s\" can't be driven (only FX parameter lanes can), so "
+         .. "the fader stays on the track volume.", skipped))
+        pop_colour()
+    end
     -- dB, not the 0..1 position: the position is what the wire needs and no
     -- one reads a mix in it. The bar still shows the position, so the two
     -- together say the same thing REAPER's own track panel does.
@@ -628,11 +644,12 @@ local function fader_slider(widget, label, key, value, lo, hi, fmt, help)
     set_tooltip(help)
 end
 
-local function fader_tab(sel)
+local function fader_tab(sel, lane, skipped)
     local fader = mapping.fader(ST.data)
 
-    ImGui.SeparatorText(ctx, "Selected track")
-    fader_readout(sel)
+    ImGui.SeparatorText(ctx, lane and "Selected automation lane"
+                                   or "Selected track")
+    fader_readout(sel, lane, skipped)
 
     ImGui.SeparatorText(ctx, "Mode")
     for i, mode in ipairs(mapping.FADER_MODES) do
@@ -741,7 +758,10 @@ function M._frame()
     end
 
     local sel = selected_track()
-    statefile.publish(ST.ctx, ST.layers, sel, ST.data.reserved, ST.data.fader)
+    -- Selecting an automation lane takes the fader off the volume.
+    local lane, skipped = lane_mod.selected()
+    statefile.publish(ST.ctx, ST.layers, sel, ST.data.reserved, ST.data.fader,
+                      lane)
 
     if begin_tab_bar("tabs") then
         if begin_tab_item("Surface") then
@@ -760,7 +780,7 @@ function M._frame()
         -- mode it is in is the thing you most want to see while wondering why
         -- it is not doing what you expect.
         if begin_tab_item("Fader") then
-            fader_tab(sel)
+            fader_tab(sel, lane, skipped)
             end_tab_item()
         end
         if begin_tab_item("Display") then

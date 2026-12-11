@@ -46,7 +46,8 @@ end
 -- follows whether or not a plugin is focused. The focused plugin's OWN track
 -- is a different thing and lives in fx.track: select another track and the
 -- encoders must keep driving the plugin you are looking at.
-function M.build(ctx, layers, sel, reserved, fader)
+-- lane, when given, is what the fader drives instead of the volume: see xt.lane.
+function M.build(ctx, layers, sel, reserved, fader, lane)
     local doc = {
         version = mapping.VERSION,
         seq = seq,
@@ -57,6 +58,11 @@ function M.build(ctx, layers, sel, reserved, fader)
             volume = sel.volume or 0.0,
         },
         fx = {index = -1, ident = "", name = "", track = -1},
+        -- Absent, not empty, when there is no lane: the daemon reads a missing
+        -- block as "drive the volume", which is the pre-lane behaviour.
+        target = lane and {kind = lane.kind, track = lane.track, fx = lane.fx,
+                           param = lane.param, send = lane.send,
+                           name = lane.name, value = lane.value} or nil,
         -- How the fader behaves, edited in the Fader tab. Always written in
         -- full, never as a diff: the daemon defaults the whole block when it
         -- is absent, so a partial one would silently reset whatever it left
@@ -114,8 +120,8 @@ function M.write(doc)
 end
 
 --- Build and write in one step.
-function M.publish(ctx, layers, sel, reserved, fader)
-    return M.write(M.build(ctx, layers, sel, reserved, fader))
+function M.publish(ctx, layers, sel, reserved, fader, lane)
+    return M.write(M.build(ctx, layers, sel, reserved, fader, lane))
 end
 
 function M.reset() seq, last_text = 0, nil end

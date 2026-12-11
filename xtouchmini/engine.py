@@ -91,6 +91,9 @@ class Engine:
         self._fader_debug = None
         self._fader_engaged = False
         self._fader_last: float | None = None
+        # Shadow of whatever the fader drives: the selected track's volume, or
+        # the selected automation lane's parameter. Named for the first because
+        # that is what it was for years; see State.target.
         self._volume = 0.0
         self._pickup_hint = 0            # -1 move down, +1 move up, 0 engaged
         self._volume_written_at = -1e9
@@ -115,21 +118,27 @@ class Engine:
 
     def set_state(self, state: State) -> None:
         """Adopt a new state.json. Resets anything that was about the old FX."""
-        changed_track = state.track.index != self.state.track.index
         previous = self.state
+        # Selecting an automation lane (or leaving one) re-aims the fader just
+        # as surely as selecting another track, and the physical fader is as
+        # far from the new target's level as it was from the new track's.
+        retargeted = (state.track.index != previous.track.index
+                      or _target_key(state) != _target_key(previous))
         self._carry_recent_values(previous, state)
         self.state = state
         # Logged with the old value beside the new one, because the two ought
         # to be in the same units and the single most expensive way for them
         # not to be is silently.
-        if self._adopt_volume():
-            if abs(state.track.volume - self._volume) > 1e-9:
-                self._flog(f"shadow <- state.json {state.track.volume:.4f} "
+        # A new target has no echo to suppress: our own recent writes were to
+        # something else.
+        if retargeted or self._adopt_volume():
+            if abs(state.level - self._volume) > 1e-9:
+                self._flog(f"shadow <- state.json {state.level:.4f} "
                            f"(was {self._volume:.4f})")
-            self._volume = state.track.volume
-        elif abs(state.track.volume - self._volume) > 1e-9:
+            self._volume = state.level
+        elif abs(state.level - self._volume) > 1e-9:
             self._flog(f"shadow keeps {self._volume:.4f}, state.json says "
-                       f"{state.track.volume:.4f} (echo window)")
+                       f"{state.level:.4f} (echo window)")
         if state.fader.mode != self._fader_mode:
             # Whatever was half-done belonged to the old mode: a pickup that
             # had engaged, a pause waiting to be walked back. The physical
@@ -140,9 +149,9 @@ class Engine:
             self._pickup_hint = 0
             self._rel_paused = False
             self._rel_recal = 0
-        if changed_track:
+        if retargeted:
             # The fader is not motorised, so it is now somewhere that has
-            # nothing to do with this track's level. Make it pick up again.
+            # nothing to do with the new target's level. Make it pick up again.
             self._fader_engaged = False
         self._toggles.clear()
         self.refresh_leds()
@@ -551,6 +560,10 @@ class Engine:
     def _volume_address(self) -> str:
         """Where to send the fader.
 
+        A selected automation lane wins: the fader then writes the lane's
+        parameter, which is what makes the track's automation mode (touch,
+        latch, write) record it, exactly as moving the volume fader does.
+
         Explicitly by track number, because the bare /track/volume goes to
         whatever REAPER last considered touched -- and selecting a track from
         another control surface does not update that, so the fader stays on the
@@ -560,6 +573,12 @@ class Engine:
         Track 0 is the master, which OSC addresses differently; the bare form
         still reaches it, so leave those alone.
         """
+        target = self.state.target
+        if target is not None and target.kind == "send":
+            return f"/track/{target.track}/send/{target.send + 1}/volume"
+        if target is not None:
+            return (f"/track/{target.track}/fx/{_osc_fx(target.fx)}"
+                    f"/fxparam/{_osc_param(target.param)}/value")
         index = self.state.track.index
         return f"/track/{index}/volume" if index > 0 else "/track/volume"
 
@@ -576,7 +595,15 @@ class Engine:
             if self._osc_debug is not None:
                 self._osc_debug(f"osc {msg}")
             parts = msg.address.strip("/").split("/")
-            if parts[:1] == ["track"] and parts[-1] == "volume" and msg.args:
+            # Only the track's own volume: /track/volume or /track/<N>/volume.
+            # /track/<N>/send/<S>/volume ends the same way and is not it.
+            if (parts[:1] == ["track"] and parts[-1] == "volume"
+                    and len(parts) in (2, 3) and msg.args):
+                if self.state.target is not None:
+                    # The shadow is the lane's value now. The track's volume
+                    # is not it, and adopting it would drag the fader's pickup
+                    # target to the wrong place.
+                    continue
                 # Either /track/volume or /track/<N>/volume. The bank is wide,
                 # so REAPER sends the numbered form for every track in it --
                 # adopting all of them would seed the fader from whichever
@@ -811,6 +838,10 @@ class Engine:
                     current, value=_clamp(value))
         except (KeyError, IndexError):
             pass
+
+
+def _target_key(state: State):
+    return state.target.key if state.target else None
 
 
 def _as_int(value) -> int | None:

@@ -36,6 +36,33 @@ class TestParse(unittest.TestCase):
         self.assertEqual(s.slot("A", "encoders", 0).name, "Threshold")
         self.assertEqual(s.slot("B", "encoders", 0).name, "Ratio")
 
+    def test_target_defaults_to_none_so_the_fader_drives_volume(self):
+        s = parse(doc())
+        self.assertIsNone(s.target)
+        self.assertEqual(s.level, 0.5)
+
+    def test_target_is_read_and_becomes_the_level(self):
+        s = parse(doc(target={"track": 4, "fx": 2, "param": 7,
+                              "name": "EQ: Gain", "value": 0.25}))
+        self.assertEqual(s.target.key, ("fxparam", 4, 2, 7, -1))
+        self.assertEqual(s.level, 0.25)
+
+    def test_send_target_is_read(self):
+        s = parse(doc(target={"kind": "send", "track": 4, "send": 1,
+                              "value": 0.6}))
+        self.assertEqual(s.target.key, ("send", 4, -1, -1, 1))
+        self.assertEqual(s.level, 0.6)
+
+    def test_target_is_available_without_a_focused_plugin(self):
+        # The lane is picked in the arrange view; no FX window need be open.
+        s = parse(doc(active=False, target={"track": 1, "fx": 0, "param": 0}))
+        self.assertIsNotNone(s.target)
+
+    def test_malformed_target_is_dropped_not_guessed_at(self):
+        for bad in ({"track": 4, "fx": 2}, {"track": -1, "fx": 0, "param": 0},
+                    {"track": "x", "fx": 0, "param": 0}, "lane", [], None):
+            self.assertIsNone(parse(doc(target=bad)).target, bad)
+
     def test_unassigned_slots_are_none(self):
         s = parse(doc())
         self.assertIsNone(s.slot("A", "encoders", 7))

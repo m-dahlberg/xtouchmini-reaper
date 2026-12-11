@@ -23,13 +23,15 @@ class Recorder:
 
 
 def state(active=True, track=3, volume=0.5, encoders=None, buttons=None,
-          layer_b=None, reserved=None, fx_track=None, fader=None):
+          layer_b=None, reserved=None, fx_track=None, fader=None,
+          target=None):
     enc = encoders if encoders is not None else [
         {"param": 12, "name": "Thr", "value": 0.5, "default": 0.25}]
     return parse(json.dumps({
         "version": 1, "seq": 1, "active": active,
         "fader": fader or {},
         "track": {"index": track, "name": "Vox", "volume": volume},
+        **({"target": target} if target is not None else {}),
         "fx": {"index": 0, "ident": "ReaComp", "name": "ReaComp",
                "track": track if fx_track is None else fx_track},
         "layers": {
@@ -261,6 +263,141 @@ class TestFaderPickup(Base):
         self.osc.clear()
         self.move(0.7)
         self.assertEqual(self.osc.msgs[-1], ("/track/3/volume", 0.7))
+
+
+class TestAutomationLane(Base):
+    """A selected automation lane takes the fader over from the volume."""
+
+    LANE = {"track": 5, "fx": 1, "param": 6, "name": "ReaEQ: Freq", "value": 0.3}
+
+    def lane(self, **kw):
+        return {**self.LANE, **kw}
+
+    def aim(self, **kw):
+        self.engine.set_state(state(volume=0.9, target=self.lane(**kw)))
+        self.osc.clear()
+
+    def move(self, *values, **kw):
+        for v in values:
+            self.engine.handle(FaderMove(v, int(v * 127)))
+
+    def test_the_fader_writes_the_lane_parameter_not_the_volume(self):
+        self.aim()
+        self.move(0.3)
+        # Track 5, not the selected track 3; fx and param are 1-based on the
+        # wire like every other address this bridge writes.
+        self.assertEqual(self.osc.msgs, [("/track/5/fx/2/fxparam/7/value", 0.3)])
+
+    def test_pickup_is_against_the_lanes_value_not_the_volume(self):
+        self.aim()                          # volume 0.9, lane 0.3
+        self.move(0.9)
+        self.assertEqual(self.osc.msgs, [], "volume's level must not engage it")
+        self.assertEqual(self.engine.pickup_hint, -1, "pull down to the lane")
+        self.move(0.31)
+        self.assertEqual(self.osc.msgs[-1][1], 0.31)
+
+    def test_selecting_a_lane_makes_the_fader_pick_up_again(self):
+        self.move(0.49)
+        self.engine.set_state(state(volume=0.5, target=self.lane(value=0.1)))
+        self.osc.clear()
+        self.move(0.8)
+        self.assertEqual(self.osc.msgs, [])
+
+    def test_deselecting_the_lane_hands_the_fader_back_to_the_volume(self):
+        self.aim()
+        self.engine.set_state(state(volume=0.5))
+        self.osc.clear()
+        self.move(0.5)
+        self.assertEqual(self.osc.msgs, [("/track/3/volume", 0.5)])
+
+    def test_moving_to_another_lane_re_aims_it(self):
+        self.aim()
+        self.move(0.3)
+        self.engine.set_state(state(target=self.lane(param=2, value=0.8)))
+        self.osc.clear()
+        self.move(0.8)
+        self.assertEqual(self.osc.msgs[-1][0], "/track/5/fx/2/fxparam/3/value")
+
+    def test_same_lane_update_does_not_disengage(self):
+        self.aim()
+        self.move(0.3)
+        self.engine.set_state(state(target=self.lane(value=0.31)))
+        self.osc.clear()
+        self.move(0.9)
+        self.assertEqual(self.osc.msgs[-1][1], 0.9)
+
+    def test_volume_feedback_does_not_move_the_lane_shadow(self):
+        self.aim()
+        self.engine.on_feedback([Message("/track/3/volume", (0.9,))])
+        self.assertEqual(self.engine._volume, 0.3)
+
+    def test_relative_mode_nudges_from_the_lanes_value(self):
+        self.engine.set_state(state(target=self.lane(),
+                                    fader={"mode": "relative"}))
+        self.osc.clear()
+        self.move(60 / 127, 70 / 127)
+        address, value = self.osc.msgs[-1]
+        self.assertEqual(address, "/track/5/fx/2/fxparam/7/value")
+        self.assertAlmostEqual(value, 0.3 + 10 / 127)
+
+    def test_absolute_mode_goes_straight_to_the_lane(self):
+        self.engine.set_state(state(target=self.lane(),
+                                    fader={"mode": "absolute"}))
+        self.osc.clear()
+        self.move(0.77)
+        self.assertEqual(self.osc.msgs,
+                         [("/track/5/fx/2/fxparam/7/value", 0.77)])
+
+    def test_master_track_lane(self):
+        self.aim(track=0)
+        self.move(0.3)
+        self.assertEqual(self.osc.msgs[-1][0], "/track/0/fx/2/fxparam/7/value")
+
+    def test_an_incomplete_target_is_ignored(self):
+        # Better the volume than a parameter picked by a missing field.
+        self.engine.set_state(state(target={"track": 5, "fx": 1}))
+        self.osc.clear()
+        self.move(0.5)
+        self.assertEqual(self.osc.msgs, [("/track/3/volume", 0.5)])
+
+    SEND = {"kind": "send", "track": 5, "send": 1, "name": "Send Volume",
+            "value": 0.4}
+
+    def test_a_send_volume_lane_writes_the_send_not_the_track(self):
+        self.engine.set_state(state(target=self.SEND))
+        self.osc.clear()
+        self.move(0.4)
+        # Send index is 1-based on the wire, like fx and param.
+        self.assertEqual(self.osc.msgs, [("/track/5/send/2/volume", 0.4)])
+
+    def test_send_feedback_is_not_mistaken_for_the_track_volume(self):
+        # /track/5/send/2/volume ends in "volume" like the track's own does.
+        self.engine.set_state(state(volume=0.5, track=5))
+        self.engine.on_feedback([Message("/track/5/send/2/volume", (0.9,))])
+        self.assertEqual(self.engine._volume, 0.5)
+
+    def test_a_different_send_re_aims_the_fader(self):
+        self.engine.set_state(state(target=self.SEND))
+        self.move(0.4)
+        self.engine.set_state(state(target={**self.SEND, "send": 0,
+                                                "value": 0.9}))
+        self.osc.clear()
+        self.move(0.4)
+        self.assertEqual(self.osc.msgs, [], "must pick up again")
+        self.move(0.89)
+        self.assertEqual(self.osc.msgs, [("/track/5/send/1/volume", 0.89)])
+
+    def test_a_send_target_without_a_send_index_is_ignored(self):
+        self.engine.set_state(state(target={"kind": "send", "track": 5}))
+        self.osc.clear()
+        self.move(0.5)
+        self.assertEqual(self.osc.msgs, [("/track/3/volume", 0.5)])
+
+    def test_an_unknown_kind_is_ignored(self):
+        self.engine.set_state(state(target={**self.SEND, "kind": "pan"}))
+        self.osc.clear()
+        self.move(0.5)
+        self.assertEqual(self.osc.msgs, [("/track/3/volume", 0.5)])
 
 
 class TestTaper(Base):
