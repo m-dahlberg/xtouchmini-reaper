@@ -38,17 +38,35 @@ patch("GetFocusedFX2", function()
 end)
 patch("GetTrack", function() return "TRACK" end)
 patch("GetMasterTrack", function() return "MASTER" end)
-patch("GetSelectedTrack", function() return "TRACK" end)
+-- The selected track, and the index the panel asked for (it must be the
+-- first). nil is "nothing selected".
+local selected_track, selected_index = "TRACK", nil
+patch("GetSelectedTrack", function(_, i)
+    selected_index = i
+    return selected_track
+end)
+local track_number = 3
 patch("GetMediaTrackInfo_Value", function(_, key)
-    return key == "IP_TRACKNUMBER" and 3 or 1.0
+    return key == "IP_TRACKNUMBER" and track_number or 1.0
 end)
 -- REAPER's fader taper. Unity gain is 0.716 along it, not 0.25 and not 0.5,
 -- which is the whole reason state.json carries a position rather than a gain.
 patch("DB2SLIDER", function(db) return (db + 150) / 162 * 1000 end)
 patch("SLIDER2DB", function(s) return s / 1000 * 162 - 150 end)
 patch("GetSetMediaTrackInfo_String", function() return true, "Vox" end)
-patch("TrackFX_GetNamedConfigParm", function() return true, "ReaComp.vst3" end)
-patch("TrackFX_GetFXName", function() return true, "VST: ReaComp" end)
+-- The selected track's FX chain, as REAPER names them.
+local chain = {"VST: ReaComp"}
+patch("TrackFX_GetCount", function() return #chain end)
+-- What the chain shows for an FX that has been renamed, by index. fx_name is
+-- always the original, which is what the mapping is keyed by.
+local renamed = {}
+patch("TrackFX_GetNamedConfigParm", function(_, fx, key)
+    if key == "fx_name" then return true, chain[fx + 1] or "" end
+    return false, ""
+end)
+patch("TrackFX_GetFXName", function(_, fx)
+    return true, renamed[fx] or chain[fx + 1] or ""
+end)
 patch("TrackFX_GetNumParams", function() return #FX_PARAMS end)
 patch("TrackFX_GetParamName", function(_, _, i)
     return true, FX_PARAMS[i + 1] or ""
@@ -172,7 +190,14 @@ Stub.IsItemHovered = function() return changed end
 -- hover distinguishes "clicked our panel" from "clicked the arrange view".
 Stub.IsWindowFocused = function() return false end
 Stub.IsWindowHovered = function() return hovered end
-Stub.Checkbox = function(_, _, v) return false, v end
+Stub.Checkbox = function(_, label, v)
+    calls.Checkbox = (calls.Checkbox or 0) + 1
+    if type(label) ~= "string" then
+        error("Checkbox: label must be a string, got " .. type(label), 2)
+    end
+    if changed then return true, not v end
+    return false, v
+end
 Stub.TextWrapped = record_str("TextWrapped", 2)
 -- The Fader tab. On the "changed" pass every one of these reports a click or
 -- a drag, which is the pass that exercises the setters behind them.
@@ -240,7 +265,8 @@ for _, pass in ipairs({{name = "quiet", changed = false},
     eq(calls.Selectable, 32, "every slot rendered (" .. pass.name .. ")")
     eq(calls.PushFont, calls.PopFont, "font stack balanced (" .. pass.name .. ")")
     eq(UI._depth().font, 0, "module font depth reset (" .. pass.name .. ")")
-    eq(calls.BeginTabItem, 4, "four tabs rendered (" .. pass.name .. ")")
+    eq(calls.BeginTabItem, 5, "five tabs rendered (" .. pass.name .. ")")
+    eq(calls.Checkbox, 1, "the default-effect switch (" .. pass.name .. ")")
     -- One per mode. The tab must render them whatever mode is selected, or
     -- there would be no way back out of the one you are in.
     eq(calls.RadioButton, 3, "a radio per fader mode (" .. pass.name .. ")")
@@ -250,6 +276,18 @@ for _, pass in ipairs({{name = "quiet", changed = false},
     check((calls.InputText or 0) >= 8,
           "a field for every reserved button (" .. pass.name .. ")")
     eq(calls.PushID, calls.PopID, "ID stack balanced (" .. pass.name .. ")")
+end
+
+-- The changed pass clicked the default-effect switch and typed a name into
+-- it: that is the handler under test, so check it took, then put it back.
+-- Every scenario below assumes the feature is off unless it turns it on.
+do
+    local m = require "xt.mapping"
+    local cfg = m.default_fx(UI._state().data)
+    eq(cfg.enabled, true, "clicking the switch turned the default effect on")
+    eq(cfg.name, "_RSstub", "typing in the field set the plugin name")
+    m.set_default_fx(UI._state().data, "enabled", false)
+    m.set_default_fx(UI._state().data, "name", "")
 end
 
 -- state.json must be written even with nothing focused, because the fader and
@@ -506,6 +544,101 @@ do
     eq(reserved[2].label, "Bypass", "a written label is left alone")
     eq(reserved[3].label, nil, "an unknown id gets no invented label")
     check(not a.fill_labels(reserved), "second pass changes nothing")
+end
+
+-- The default effect: with nothing focused, drive a named plugin on the
+-- selected track instead of going dead.
+do
+    local m = require "xt.mapping"
+    local json = require "xt.json"
+    local focus = require "xt.focus"
+    local data = UI._state().data
+
+    chain = {"JS: Volume Adjustment", "VST: ReaEQ (Cockos)",
+             "VST: ReaComp (Cockos)", "VST: ReaComp (Cockos) 2"}
+
+    -- Matching: case-insensitive, partial, first instance.
+    local found = focus.default("reacomp")
+    check(found ~= nil, "a partial, lower-case name finds the plugin")
+    eq(found and found.fx, 2, "the first instance wins over the second")
+    eq(found and found.default, true, "the context says it is a default")
+    eq(found and found.track_index, 3, "on the selected track's number")
+    eq(found and found.name, "VST: ReaComp (Cockos)", "with its full name")
+    eq(selected_index, 0, "asked for the first selected track")
+    eq(focus.default("  ReaEQ  ").fx, 1, "surrounding spaces are ignored")
+    eq(focus.default("vst: reaeq (cockos)").fx, 1, "the full name matches")
+    -- A rename belongs to the instance. The plugin is still found by either
+    -- name, and the mapping key stays the plugin's own.
+    renamed[2] = "Vocal comp"
+    eq(focus.default("vocal").fx, 2, "found by the name the chain shows")
+    eq(focus.default("reacomp").fx, 2, "and by the plugin's own name")
+    eq(focus.default("vocal").ident, "VST: ReaComp (Cockos)",
+       "the mapping key ignores the rename")
+    renamed[2] = nil
+    eq(focus.default("ReaXcomp"), nil, "no such plugin")
+    eq(focus.default(""), nil, "an empty name matches nothing")
+    eq(focus.default("   "), nil, "a blank name matches nothing")
+    eq(focus.default(nil), nil, "no name matches nothing")
+
+    -- Nothing selected: the master, which REAPER numbers -1 and OSC numbers 0.
+    selected_track, track_number = nil, -1
+    local master = focus.default("ReaEQ")
+    eq(master and master.track, "MASTER", "no selection falls back to the master")
+    eq(master and master.track_index, 0, "numbered 0, the way OSC does")
+    selected_track, track_number = "TRACK", 3
+
+    -- Wired into the panel.
+    local function frame() return pcall(UI._frame) end
+    local function state_doc()
+        local _, doc = json.decode(written[require("xt.paths").state()])
+        return doc
+    end
+    stub_focus.retval = 0
+    hovered, changed = false, false
+    NOW = NOW + 60.0
+
+    frame()
+    eq(UI._state().ctx, nil, "off by default: nothing focused, nothing driven")
+
+    m.set_default_fx(data, "enabled", true)
+    m.set_default_fx(data, "name", "ReaComp")
+    frame()
+    local ctx = UI._state().ctx
+    check(ctx ~= nil, "on: nothing focused falls back to the default effect")
+    eq(ctx and ctx.fx, 2, "and it is the first instance")
+    check(UI._state().layers ~= nil, "its slots resolve")
+    local doc = state_doc()
+    eq(doc.active, true, "state.json is active")
+    eq(doc.fx.index, 2, "state.json addresses the default effect")
+    eq(doc.fx.track, 3, "on its own track")
+
+    -- A focused plugin always wins.
+    stub_focus.retval, stub_focus.fx, stub_focus.track = 1, 0, 5
+    frame()
+    ctx = UI._state().ctx
+    eq(ctx and ctx.default, nil, "a focused plugin is not the default")
+    eq(ctx and ctx.fx, 0, "the focused plugin is the one driven")
+    eq(ctx and ctx.track_index, 5, "on its own track")
+    eq(state_doc().fx.track, 5, "state.json follows the focused plugin")
+    stub_focus.fx, stub_focus.track = 0, 1
+
+    -- Focus leaves again: back to the default.
+    stub_focus.retval = 0
+    frame()
+    eq(UI._state().ctx and UI._state().ctx.fx, 2, "focus lost, default returns")
+
+    -- Nothing to target.
+    m.set_default_fx(data, "name", "ReaXcomp")
+    frame()
+    eq(UI._state().ctx, nil, "a name that matches nothing leaves it inactive")
+    eq(state_doc().active, false, "and state.json says so")
+    check(frame(), "the panel renders when the name matches nothing")
+
+    m.set_default_fx(data, "name", "ReaComp")
+    m.set_default_fx(data, "enabled", false)
+    frame()
+    eq(UI._state().ctx, nil, "switched off again: strict focus returns")
+    chain = {"VST: ReaComp"}
 end
 
 for name, fn in pairs(saved) do reaper[name] = fn end

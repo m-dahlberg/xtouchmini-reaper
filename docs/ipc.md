@@ -83,7 +83,7 @@ Written by the panel on change only, never on a timer. Written atomically
 | Field | Meaning |
 |---|---|
 | `seq` | Increments on every write. The daemon uses it to spot a change it might otherwise miss if two writes land inside one filesystem mtime granule. |
-| `active` | False when no FX is focused. Encoders and mappable buttons go dead; the fader and reserved buttons keep working. |
+| `active` | False when no FX is focused and no default effect applies. With the Settings tab's default effect on, nothing focused falls back to a named plugin on the selected track and `active` stays true — `fx` then describes that plugin, and the daemon cannot tell the difference, which is the point. Encoders and mappable buttons go dead; the fader and reserved buttons keep working. |
 | `layer_hint` | The layer the panel *believes* is live. Advisory only — the daemon knows the truth, because the hardware sends different CC/note numbers per layer. |
 | `track.*` | The **selected** track, which the fader follows whether or not a plugin is focused. It is NOT necessarily the track the focused plugin is on — see `fx.track`. |
 | `track.volume` | A **fader position**, 0..1 along REAPER's own taper — the same thing `/track/N/volume` means in both directions. Not `D_VOL`, which is a linear gain factor, and not `D_VOL/4`: unity sits at **0.716** on this scale, at 1.0 on the first and at 0.25 on the second. The panel converts with `DB2SLIDER` in `xt/volume.lua`. Seeds fader soft pickup, and in `relative` mode is the base every nudge is added to, so the daemon ignores it for `echo_suppress` seconds after one of its own writes — the panel's copy lags, and adding to the lagging figure makes the next nudge step backwards. |
@@ -118,14 +118,24 @@ number that arrived, not by any state the panel tells it.
 
 ## `mappings.json`
 
-Panel-only. Keyed by plugin ident, which comes from
-`TrackFX_GetNamedConfigParm(tr, fx, "fx_ident")` and is stable across instances
-and projects — that is what makes a mapping global.
+Panel-only. Keyed by the plugin's own name, from
+`TrackFX_GetNamedConfigParm(tr, fx, "fx_name")` (`VST3: RF-E STRIP (Riverflux
+Audio)`), which is the same for every instance in every project — that is what
+makes a mapping global. It is the original name, so renaming an instance in the
+chain does not change it. It is deliberately **not** `fx_ident`: that embeds the
+plugin's install path, so moving a plugin orphaned its mapping.
+
+Files written before this are keyed by `fx_ident`. `load` re-keys each entry by
+its `display` field and, where one plugin has several (one per install path),
+keeps the one with the most mapped slots. The file on disk is rewritten on the
+next save. `fx.ident` in `state.json` now carries the same name; the daemon
+only stores it.
 
 ```json
 {
   "version": 1,
   "reserved": [ { "kind": "builtin", "id": "bank_prev" }, ... ],
+  "default_fx": { "enabled": false, "name": "" },
   "plugins": {
     "ReaComp.vst3": {
       "display": "VST: ReaComp (Cockos)",
@@ -140,6 +150,11 @@ and projects — that is what makes a mapping global.
   }
 }
 ```
+
+`default_fx` is global and panel-only (the daemon never sees it, only the
+`fx` block it produces). `name` is matched case-insensitively as a substring of
+the FX name or ident, on the first selected track, first instance. A missing
+block reads as off.
 
 `param` and `name` are both stored. On load, if the parameter at `param` no
 longer reports `name`, the panel searches the chain by name before giving up —

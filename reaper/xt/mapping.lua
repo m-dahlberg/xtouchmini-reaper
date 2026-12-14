@@ -1,7 +1,9 @@
 -- Load, save and resolve per-plugin mappings.
 --
--- Keyed by plugin ident (fx_ident), not display name: the ident is stable
--- across instances and projects, which is exactly what makes a mapping global.
+-- Keyed by the plugin's own name ("VST3: RF-E STRIP (Riverflux Audio)"): the
+-- same for every instance in every project, which is what makes a mapping
+-- global. Not by fx_ident, which embeds the install path -- move or reinstall
+-- a plugin and its mapping was orphaned under the old path.
 --
 -- Every slot stores both a parameter index and the parameter's name. Plugins
 -- reorder their parameters between versions, and a mapping that silently
@@ -94,6 +96,45 @@ function M.set_fader(data, key, value)
     return was ~= value
 end
 
+-- --- default effect --------------------------------------------------------
+--
+-- Global too. When no plugin window has focus the encoders normally go dead;
+-- with this on they drive the first plugin on the selected track whose name
+-- contains `name` instead. Edited in the Settings tab.
+--
+-- Same rule as the fader block: a missing key reads as the default, so no
+-- VERSION bump, and an older mappings.json keeps working. Off by default, so
+-- upgrading changes nothing until it is switched on.
+--
+-- `name` is stored exactly as typed. Trimming here would eat a space the
+-- moment it was typed, since the text field is fed this value back every
+-- frame; focus.default trims when it matches.
+M.DEFAULT_FX_DEFAULTS = {enabled = false, name = ""}
+
+--- The default-effect settings, with every missing or unusable field defaulted.
+function M.default_fx(data)
+    local raw = (type(data) == "table" and type(data.default_fx) == "table")
+                and data.default_fx or {}
+    return {
+        enabled = raw.enabled == true,
+        name = type(raw.name) == "string" and raw.name or "",
+    }
+end
+
+--- Set one default-effect setting. Returns true if it actually changed.
+function M.set_default_fx(data, key, value)
+    if M.DEFAULT_FX_DEFAULTS[key] == nil then return false end
+    if key == "enabled" then
+        value = value == true
+    elseif type(value) ~= "string" then
+        return false
+    end
+    data.default_fx = M.default_fx(data)
+    local was = data.default_fx[key]
+    data.default_fx[key] = value
+    return was ~= value
+end
+
 local function empty_layer()
     return {encoders = {}, buttons = {}}
 end
@@ -107,7 +148,7 @@ end
 
 function M.empty()
     return {version = M.VERSION, reserved = {}, plugins = {},
-            fader = M.fader(nil)}
+            fader = M.fader(nil), default_fx = M.default_fx(nil)}
 end
 
 function M.load()
@@ -120,7 +161,53 @@ function M.load()
     data.plugins = data.plugins or {}
     data.reserved = data.reserved or {}
     data.fader = M.fader(data)
+    data.default_fx = M.default_fx(data)
+    M.rekey_by_name(data)
     return data
+end
+
+local function slot_count(entry)
+    local n = 0
+    for _, block in pairs(entry.layers or {}) do
+        for _, list in pairs(block) do
+            if type(list) == "table" then
+                for _, slot in pairs(list) do
+                    if type(slot) == "table" and type(slot.param) == "number" then
+                        n = n + 1
+                    end
+                end
+            end
+        end
+    end
+    return n
+end
+
+--- Re-key entries saved under an fx_ident so each sits under its name.
+-- Older files are keyed by ident, one entry per install path, so a plugin
+-- that has lived in two places has two entries under one name. The one with
+-- more mapped slots wins: the other is an abandoned path, usually empty, or
+-- the one that was mapped before the plugin moved. Returns true if anything
+-- was re-keyed, so the caller knows the file on disk is out of date.
+function M.rekey_by_name(data)
+    local out, changed = {}, false
+    -- Sorted, so which of two equal entries survives does not depend on
+    -- table iteration order.
+    local keys = {}
+    for key in pairs(data.plugins or {}) do keys[#keys + 1] = key end
+    table.sort(keys)
+    for _, key in ipairs(keys) do
+        local entry = data.plugins[key]
+        local name = (type(entry.display) == "string" and entry.display ~= "")
+                     and entry.display or key
+        if name ~= key then changed = true end
+        local held = out[name]
+        if held == nil or slot_count(entry) > slot_count(held) then
+            out[name] = entry
+        end
+        if held ~= nil then changed = true end
+    end
+    data.plugins = out
+    return changed
 end
 
 -- Slot lists must be written as dense arrays. A table holding only {[3]=slot}
