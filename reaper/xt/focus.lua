@@ -3,7 +3,10 @@
 -- The rule is strict: the encoders are live only while an FX window is
 -- focused. Click the arrange view or the mixer and the panel blanks.
 --
--- With one exception. A ReaImGui panel is a real window, so clicking it takes
+-- Two exceptions. The first is the opt-in default effect: with it on, no focus
+-- falls back to a named plugin on the selected track (see M.default).
+--
+-- The second. A ReaImGui panel is a real window, so clicking it takes
 -- focus away from the plugin -- under a literal reading of the rule the panel
 -- would blank itself the instant you touched it, and click-to-learn could
 -- never work. So focus landing on our own panel does not count as losing
@@ -42,9 +45,19 @@ local function read()
     }
 end
 
+--- The plugin's own name, as REAPER lists it: "VST3: RF-E STRIP (Riverflux)".
+-- fx_name is the original, where TrackFX_GetFXName returns whatever the FX
+-- has been renamed to in the chain. A rename is per instance and a mapping is
+-- per plugin, so only the original can be a key.
+local function plugin_name(track, fx)
+    local _, original = reaper.TrackFX_GetNamedConfigParm(track, fx, "fx_name")
+    if type(original) == "string" and original ~= "" then return original end
+    local _, shown = reaper.TrackFX_GetFXName(track, fx, "")
+    return shown
+end
+
 local function describe(raw)
-    local _, ident = reaper.TrackFX_GetNamedConfigParm(raw.track, raw.fx, "fx_ident")
-    local _, name = reaper.TrackFX_GetFXName(raw.track, raw.fx, "")
+    local name = plugin_name(raw.track, raw.fx)
     local _, track_name = reaper.GetSetMediaTrackInfo_String(
         raw.track, "P_NAME", "", false)
     return {
@@ -53,7 +66,10 @@ local function describe(raw)
         track_name = track_name or "",
         fx = raw.fx,
         input_fx = raw.input_fx,
-        ident = (ident ~= "" and ident) or name,
+        -- The mapping key is the NAME, not fx_ident. The ident embeds the
+        -- plugin's install path, so moving a plugin folder made REAPER's idea
+        -- of the plugin a stranger to every mapping saved under the old one.
+        ident = name,
         name = name,
     }
 end
@@ -86,6 +102,45 @@ function M.poll(panel_focused)
     end
 
     last = nil
+    return nil
+end
+
+--- The configured default effect, for when nothing is focused.
+-- The first plugin on the selected track whose name contains `name`,
+-- case-insensitively -- so "ReaComp" finds "VST: ReaComp (Cockos)" -- and the
+-- first instance of it if there are several. With several tracks selected,
+-- REAPER's first selected track is the one used; with none, the master, which
+-- is what the fader treats as "the selected track" too.
+-- Returns a context shaped like poll's, plus default = true, or nil.
+function M.default(name)
+    name = type(name) == "string" and name:match("^%s*(.-)%s*$") or ""
+    if name == "" then return nil end
+
+    local track = reaper.GetSelectedTrack(0, 0) or reaper.GetMasterTrack(0)
+    if not track then return nil end
+
+    local want = name:lower()
+    for fx = 0, reaper.TrackFX_GetCount(track) - 1 do
+        -- Either name will do: the plugin's own, or what the chain shows if
+        -- the instance has been renamed.
+        local _, shown = reaper.TrackFX_GetFXName(track, fx, "")
+        local original = plugin_name(track, fx)
+        if (type(original) == "string" and original:lower():find(want, 1, true))
+           or (type(shown) == "string" and shown:lower():find(want, 1, true)) then
+            -- IP_TRACKNUMBER numbers the master -1; GetFocusedFX2, and so
+            -- everything downstream of describe, calls it 0.
+            local number = math.floor(
+                reaper.GetMediaTrackInfo_Value(track, "IP_TRACKNUMBER"))
+            local ctx = describe({
+                track = track,
+                track_index = number < 0 and 0 or number,
+                fx = fx,
+                input_fx = false,
+            })
+            ctx.default = true
+            return ctx
+        end
+    end
     return nil
 end
 

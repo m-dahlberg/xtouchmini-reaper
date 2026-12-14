@@ -3,10 +3,11 @@
 -- The point of the whole project. The X-Touch has no display, so this is the
 -- legend -- click a slot here, touch the control in the plugin, done.
 --
--- Four tabs:
+-- Five tabs:
 --   Surface   map and label every slot on both layers
 --   Reserved  the eight global buttons
 --   Fader     the selected track's level, and how the fader drives it
+--   Settings  the default effect the encoders fall back to
 --   Display   a wide, big-type readout that mirrors the device's layout,
 --             meant to be docked along the bottom of the screen
 --
@@ -567,14 +568,89 @@ end
 local function header()
     if ST.ctx then
         push_colour(ImGui.Col_Text, COL_ACTIVE)
-        ImGui.Text(ctx, string.format("%s  >  %s",
+        ImGui.Text(ctx, string.format("%s  >  %s%s",
             ST.ctx.track_name ~= "" and ST.ctx.track_name
                 or ("Track " .. ST.ctx.track_index),
-            ST.ctx.name))
+            ST.ctx.name,
+            ST.ctx.default and "   (default effect)" or ""))
         pop_colour()
     else
+        local cfg = mapping.default_fx(ST.data)
         push_colour(ImGui.Col_Text, COL_DIM)
-        ImGui.Text(ctx, "no plugin focused -- encoders are inactive")
+        if cfg.enabled and cfg.name:match("%S") then
+            ImGui.Text(ctx, string.format(
+                "no plugin focused, and no \"%s\" on the selected track -- "
+             .. "encoders are inactive", cfg.name:match("^%s*(.-)%s*$")))
+        else
+            ImGui.Text(ctx, "no plugin focused -- encoders are inactive")
+        end
+        pop_colour()
+    end
+end
+
+-- --- settings tab ----------------------------------------------------------
+
+local function settings_tab()
+    local cfg = mapping.default_fx(ST.data)
+
+    ImGui.SeparatorText(ctx, "Default effect")
+    ImGui.TextWrapped(ctx,
+        "With no plugin window focused the encoders normally do nothing. "
+     .. "Turn this on and they drive a plugin of your choosing on the "
+     .. "selected track instead. A focused plugin always wins.")
+
+    local toggled, enabled = ImGui.Checkbox(ctx,
+        "Target a default effect when no plugin is focused", cfg.enabled)
+    if toggled and mapping.set_default_fx(ST.data, "enabled", enabled) then
+        save()
+        ST.status = "default effect: " .. (enabled and "on" or "off")
+    end
+
+    -- Off greys the name out rather than hiding it, so the tab keeps its
+    -- height -- the same call the Fader tab makes for its relative controls.
+    if not cfg.enabled then begin_disabled() end
+    ImGui.SetNextItemWidth(ctx, 260)
+    local edited, text = ImGui.InputText(ctx, "Plugin name", cfg.name)
+    if edited then mapping.set_default_fx(ST.data, "name", text) end
+    -- Applied live, written on release: see fader_slider for why.
+    if opt("IsItemDeactivatedAfterEdit")
+       and ImGui.IsItemDeactivatedAfterEdit(ctx) then
+        save()
+    end
+    set_tooltip("Part of the plugin's name is enough, and case does not "
+             .. "matter: \"reacomp\" finds \"VST: ReaComp (Cockos)\". If the "
+             .. "track has more than one, the first is used. With several "
+             .. "tracks selected, so is the first track.")
+    if not cfg.enabled then end_disabled() end
+
+    push_colour(ImGui.Col_Text, COL_DIM)
+    ImGui.TextWrapped(ctx,
+        "Matches on the selected track's FX chain. The first instance is "
+     .. "used if there are several, and the first track if several are "
+     .. "selected.")
+    pop_colour()
+
+    ImGui.SeparatorText(ctx, "Right now")
+    if not cfg.enabled then
+        push_colour(ImGui.Col_Text, COL_DIM)
+        ImGui.Text(ctx, "off")
+        pop_colour()
+    elseif not cfg.name:match("%S") then
+        push_colour(ImGui.Col_Text, COL_ARMED)
+        ImGui.Text(ctx, "type a plugin name above")
+        pop_colour()
+    else
+        local found = focus.default(cfg.name)
+        if found then
+            push_colour(ImGui.Col_Text, COL_ACTIVE)
+            ImGui.Text(ctx, string.format("%s  >  %s  (slot %d)",
+                found.track_name ~= "" and found.track_name
+                    or ("Track " .. found.track_index),
+                found.name, found.fx + 1))
+        else
+            push_colour(ImGui.Col_Text, COL_RED)
+            ImGui.Text(ctx, "no match on the selected track")
+        end
         pop_colour()
     end
 end
@@ -712,6 +788,14 @@ function M._frame()
 
     ST.ctx = focus.poll(panel_focused)
 
+    -- Nothing focused: fall back to the configured default effect, if on.
+    -- Everything below treats it as any other active plugin, so mapping,
+    -- learn and state.json need no idea it is a fallback.
+    if not ST.ctx then
+        local cfg = mapping.default_fx(ST.data)
+        if cfg.enabled then ST.ctx = focus.default(cfg.name) end
+    end
+
     if ST.ctx then
         local entry = mapping.ensure(ST.data, ST.ctx.ident, ST.ctx.name)
         ST.layers = mapping.resolve(entry, ST.ctx.track, ST.ctx.fx)
@@ -785,6 +869,10 @@ function M._frame()
         end
         if begin_tab_item("Display") then
             display_tab()
+            end_tab_item()
+        end
+        if begin_tab_item("Settings") then
+            settings_tab()
             end_tab_item()
         end
         end_tab_bar()

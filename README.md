@@ -78,6 +78,14 @@ Click the arrange view and the panel blanks and the encoders go dead. The one
 exception is the panel itself: clicking it does not count as losing focus, or
 click-to-learn could never work.
 
+**Default effect.** Optional, off by default, set in the Settings tab. Turn it
+on and type a plugin name, and with no plugin focused the encoders drive that
+plugin on the selected track instead of going dead. The name is a
+case-insensitive partial match (`reacomp` finds `VST: ReaComp (Cockos)`); if the
+track has several, the first is used, and with several tracks selected, so is
+the first track. A focused plugin always takes precedence, and the Surface tab
+marks the header `(default effect)` while the fallback is the one in use.
+
 **Automation lanes.** Click an FX parameter lane's, or a send's volume lane's,
 header in the arrange view and the fader drives that in place of the track
 volume, in whichever mode is set; deselect it and the fader goes back to the

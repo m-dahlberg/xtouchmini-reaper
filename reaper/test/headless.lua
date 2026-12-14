@@ -312,6 +312,82 @@ do
     eq(bare.fader.mode, "pickup", "an unset fader publishes the default mode")
 end
 
+-- --- mappings keyed by name ------------------------------------------------
+
+do
+    local function slots(n)
+        local list = {}
+        for i = 1, n do list[i] = {param = i, name = "P" .. i} end
+        return {display = "VST3: RF-E STRIP (Riverflux Audio)",
+                layers = {A = {encoders = list, buttons = {}}, B = {}}}
+    end
+
+    -- One plugin that has lived in two places: the mapped entry under the
+    -- path that is gone, an empty one under the path REAPER uses now.
+    local data = {plugins = {
+        ["/old/Plugins/RF-E.vst3<1{A"] = slots(5),
+        ["/home/.vst3/RF-E.vst3<1{A"] = slots(0),
+        ["Liteon/tilteq"] = {display = "JS: Tilt Equalizer", layers = {}},
+        ["already by name"] = {display = "already by name", layers = {}},
+    }}
+    check(mapping.rekey_by_name(data), "re-keying reports that it changed things")
+    local name = "VST3: RF-E STRIP (Riverflux Audio)"
+    check(data.plugins[name] ~= nil, "the entry sits under the plugin's name")
+    eq(mapping.stored_slot(data, name, "A", "encoders", 5).param, 5,
+       "the mapped entry survives over the empty one")
+    check(data.plugins["JS: Tilt Equalizer"] ~= nil, "a JSFX is re-keyed too")
+    check(data.plugins["already by name"] ~= nil, "a name key is left alone")
+    check(data.plugins["/old/Plugins/RF-E.vst3<1{A"] == nil, "the old key is gone")
+    check(not mapping.rekey_by_name(data), "a second pass changes nothing")
+
+    -- The empty entry must not win just because it sorts or arrives first.
+    local flipped = {plugins = {
+        ["/a"] = slots(0), ["/b"] = slots(3), ["/c"] = slots(0)}}
+    mapping.rekey_by_name(flipped)
+    eq(mapping.stored_slot(flipped, name, "A", "encoders", 3).param, 3,
+       "the richest entry wins whatever the order")
+
+    -- An entry with no display name keeps the key it has.
+    local bare = {plugins = {["x"] = {layers = {}}}}
+    mapping.rekey_by_name(bare)
+    check(bare.plugins["x"] ~= nil, "no display name, no re-key")
+end
+
+-- --- default effect --------------------------------------------------------
+
+do
+    local d = mapping.default_fx(nil)
+    eq(d.enabled, false, "default effect is off unless asked for")
+    eq(d.name, "", "and has no name")
+    eq(mapping.default_fx({}).enabled, false, "no block defaults too")
+    eq(mapping.empty().default_fx.enabled, false, "a fresh file has it off")
+
+    local data = mapping.empty()
+    check(mapping.set_default_fx(data, "enabled", true), "enabling reports it")
+    check(not mapping.set_default_fx(data, "enabled", true),
+          "enabling again changes nothing")
+    check(mapping.set_default_fx(data, "name", "ReaComp"), "naming reports it")
+    eq(mapping.default_fx(data).enabled, true, "enabled stored")
+    eq(mapping.default_fx(data).name, "ReaComp", "name stored")
+
+    -- Stored as typed: the text field is fed this value back every frame, so
+    -- trimming here would swallow a space the moment it was typed.
+    mapping.set_default_fx(data, "name", "Rea ")
+    eq(mapping.default_fx(data).name, "Rea ", "trailing space survives")
+
+    check(not mapping.set_default_fx(data, "name", 42), "a non-string name refused")
+    check(not mapping.set_default_fx(data, "nonsense", true), "unknown key refused")
+    eq(mapping.default_fx(data).name, "Rea ", "and the stored name is left alone")
+
+    -- Garbage on disk defaults rather than propagating.
+    eq(mapping.default_fx({default_fx = {enabled = "yes"}}).enabled, false,
+       "only a real true enables it")
+    eq(mapping.default_fx({default_fx = {name = 7}}).name, "",
+       "a name of the wrong type reads as empty")
+    eq(mapping.default_fx({default_fx = "junk"}).enabled, false,
+       "a block of the wrong type defaults the lot")
+end
+
 -- --- automation lane -------------------------------------------------------
 
 do

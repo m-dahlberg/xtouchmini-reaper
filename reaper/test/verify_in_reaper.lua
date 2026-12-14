@@ -65,8 +65,10 @@ end
 
 -- --- plugin identity -------------------------------------------------------
 
-local ok_ident, ident = reaper.TrackFX_GetNamedConfigParm(track, fx, "fx_ident")
-check(ok_ident and ident ~= "", "fx_ident is readable -- it is the mapping key")
+-- The plugin's original name is the mapping key. fx_ident is not: it embeds
+-- the install path.
+local ok_name, ident = reaper.TrackFX_GetNamedConfigParm(track, fx, "fx_name")
+check(ok_name and ident ~= "", "fx_name is readable -- it is the mapping key")
 
 local _, fxname = reaper.TrackFX_GetFXName(track, fx, "")
 check(fxname ~= "", "FX name is readable")
